@@ -874,7 +874,12 @@ export default function MasterEmailCampaignsPage({
                     <tr key={r.id} style={{ borderTop: '1px solid rgba(255,255,255,0.06)', color: '#e5e7eb' }}>
                       <td style={{ padding: '6px 4px' }}>{r.name || '—'}</td>
                       <td style={{ padding: '6px 4px' }}>{r.email}</td>
-                      <td style={{ padding: '6px 4px' }}>{statusLabel(r.status)}</td>
+                      <td style={{ padding: '6px 4px' }}>
+                        {statusLabel(r.status)}
+                        {r.error ? (
+                          <div style={{ color: '#fca5a5', marginTop: 4, lineHeight: 1.35 }}>{r.error}</div>
+                        ) : null}
+                      </td>
                       <td style={{ padding: '6px 4px', color: '#9ca3af' }}>
                         {r.sentAt ? new Date(r.sentAt).toLocaleString('pt-PT') : '—'}
                       </td>

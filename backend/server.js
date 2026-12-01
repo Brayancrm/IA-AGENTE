@@ -9540,7 +9540,7 @@ app.get('/', (req, res) => {
   res.json({
     status: 'online',
     service: 'WhatsApp IA Backend',
-    version: '1.0.20-session-create-async',
+    version: '1.0.21-email-send-modal',
     activeSessions: activeClients.size,
     timestamp: new Date().toISOString()
   });
@@ -12763,24 +12763,30 @@ app.post('/api/email/send', async (req, res) => {
       const usersSnapshot = await db.ref('users/registered').once('value');
       if (usersSnapshot.exists()) {
         const usersData = usersSnapshot.val();
-        recipientList = Object.values(usersData).map(u => ({
-          email: u.email,
-          name: u.name || u.email,
-          uid: u.uid
-        }));
+        recipientList = Object.values(usersData)
+          .filter((u) => u && u.email)
+          .map((u) => ({
+            email: u.email,
+            name: u.name || u.email,
+            uid: u.uid
+          }));
       }
     } else if (Array.isArray(recipients)) {
-      // Buscar usuários específicos
-      for (const uid of recipients) {
-        const userSnapshot = await db.ref(`users/registered/${uid}`).once('value');
-        if (userSnapshot.exists()) {
-          const userData = userSnapshot.val();
-          recipientList.push({
-            email: userData.email,
-            name: userData.name || userData.email,
-            uid: uid
-          });
-        }
+      // Os utilizadores ficam em users/registered/{pushId} com o campo uid,
+      // não em users/registered/{uid}.
+      const usersSnapshot = await db.ref('users/registered').once('value');
+      const usersData = usersSnapshot.exists() ? usersSnapshot.val() : {};
+      const wanted = new Set(recipients.map((id) => String(id)));
+      for (const [key, userData] of Object.entries(usersData)) {
+        if (!userData) continue;
+        const uid = userData.uid || key;
+        if (!wanted.has(String(uid)) && !wanted.has(String(key))) continue;
+        if (!userData.email) continue;
+        recipientList.push({
+          email: userData.email,
+          name: userData.name || userData.email,
+          uid
+        });
       }
     }
 
@@ -12895,11 +12901,15 @@ app.post('/api/email/send', async (req, res) => {
       }
     }
 
-    res.json({
-      success: true,
+    const allFailed = sentCount === 0;
+    res.status(allFailed ? 502 : 200).json({
+      success: !allFailed,
       sentCount: sentCount,
       failedCount: failedCount,
       total: recipientList.length,
+      error: allFailed
+        ? (errors[0]?.error || 'Nenhum email foi aceite pelo servidor de envio.')
+        : undefined,
       errors: errors.length > 0 ? errors : undefined
     });
 

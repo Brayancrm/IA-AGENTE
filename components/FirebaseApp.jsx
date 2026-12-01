@@ -88,6 +88,7 @@ import MasterNotificationsPage from './MasterNotificationsPage';
 import { DEFAULT_EMAIL_HTML } from './SimpleEmailHtmlEditor';
 import EmailTemplateModal from './EmailTemplateModal';
 import MasterEmailCampaignsPage from './MasterEmailCampaignsPage';
+import SendEmailModal from './SendEmailModal';
 
 const MOBILE_SUPPORT_WA_URL =
   'https://wa.me/5561991442727?text=Ol%C3%A1%2C%20vim%20pela%20ferramenta%20DadosIA.';
@@ -646,203 +647,6 @@ const FirebaseApp = () => {
       return `${h} hora${h !== 1 ? 's' : ''}`;
     }
     return `${h}h ${m}min`;
-  };
-
-  // Componente SendEmailModal
-  const SendEmailModal = ({ isOpen, onClose, template, users, database, user, showToast }) => {
-    const [selectedUsers, setSelectedUsers] = useState([]);
-    const [sending, setSending] = useState(false);
-    const [sendAll, setSendAll] = useState(false);
-
-    if (!isOpen || !template) return null;
-
-    const handleSend = async () => {
-      if (!sendAll && selectedUsers.length === 0) {
-        showToast(t('toast.selectAtLeastOneRecipient'), 'error');
-        return;
-      }
-
-      setSending(true);
-      try {
-        const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001';
-        const recipients = sendAll ? 'all' : selectedUsers;
-
-        const response = await fetch(`${BACKEND_URL}/api/email/send`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            templateId: template.id,
-            template: template,
-            recipients: recipients,
-            userId: user.uid
-          })
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-          showToast(t('toast.emailSentCount', { count: data.sentCount }), 'success');
-          onClose();
-        } else {
-          showToast(`${t('toast.emailSendError')}: ${data.error || t('toast.unknownError')}`, 'error');
-        }
-      } catch (error) {
-        console.error('Erro ao enviar email:', error);
-        showToast(`${t('toast.emailSendError')}: ${error.message}`, 'error');
-      } finally {
-        setSending(false);
-      }
-    };
-
-    return (
-      <div
-        style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.8)',
-          backdropFilter: 'blur(8px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 10001,
-          padding: '20px'
-        }}
-        onClick={onClose}
-      >
-        <div
-          style={{
-            backgroundColor: '#1a1f36',
-            borderRadius: '24px',
-            padding: '32px',
-            maxWidth: '600px',
-            width: '100%',
-            boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-            border: '1px solid rgba(16, 185, 129, 0.2)',
-            position: 'relative'
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div style={{ marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h2 style={{ fontSize: '1.875rem', fontWeight: '700', color: '#ffffff', margin: 0 }}>
-              Enviar Email
-            </h2>
-            <button
-              onClick={onClose}
-              style={{
-                backgroundColor: 'transparent',
-                border: 'none',
-                color: '#9ca3af',
-                fontSize: '1.5rem',
-                cursor: 'pointer',
-                width: '32px',
-                height: '32px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '8px'
-              }}
-            >
-              ×
-            </button>
-          </div>
-
-          <div style={{ marginBottom: '20px' }}>
-            <p style={{ color: '#ffffff', marginBottom: '12px', fontWeight: '600' }}>
-              Template: {template.name}
-            </p>
-            <p style={{ color: '#9ca3af', fontSize: '0.875rem', marginBottom: '20px' }}>
-              Assunto: {template.subject}
-            </p>
-          </div>
-
-          <div style={{ marginBottom: '20px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', color: '#ffffff', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={sendAll}
-                onChange={(e) => {
-                  setSendAll(e.target.checked);
-                  if (e.target.checked) setSelectedUsers([]);
-                }}
-                style={{ width: '18px', height: '18px', cursor: 'pointer' }}
-              />
-              <span>Enviar para todos os usuários</span>
-            </label>
-
-            {!sendAll && (
-              <div style={{ maxHeight: '300px', overflowY: 'auto', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', padding: '12px' }}>
-                {users && users.length > 0 ? (
-                  users.map((u) => (
-                    <label key={u.uid} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', color: '#ffffff', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={selectedUsers.includes(u.uid)}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedUsers([...selectedUsers, u.uid]);
-                          } else {
-                            setSelectedUsers(selectedUsers.filter(id => id !== u.uid));
-                          }
-                        }}
-                        style={{ width: '18px', height: '18px', cursor: 'pointer' }}
-                      />
-                      <span>{u.name || u.email} ({u.email})</span>
-                    </label>
-                  ))
-                ) : (
-                  <p style={{ color: '#9ca3af', fontSize: '0.875rem' }}>Nenhum usuário encontrado</p>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', gap: '12px' }}>
-            <button
-              onClick={onClose}
-              disabled={sending}
-              style={{
-                flex: 1,
-                backgroundColor: '#6b7280',
-                color: 'white',
-                padding: '12px 24px',
-                borderRadius: '12px',
-                border: 'none',
-                cursor: sending ? 'not-allowed' : 'pointer',
-                fontWeight: '600',
-                fontSize: '1rem',
-                opacity: sending ? 0.5 : 1
-              }}
-            >
-              Cancelar
-            </button>
-            <button
-              onClick={handleSend}
-              disabled={sending}
-              style={{
-                flex: 1,
-                background: sending ? '#6b7280' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                color: 'white',
-                padding: '12px 24px',
-                borderRadius: '12px',
-                border: 'none',
-                cursor: sending ? 'not-allowed' : 'pointer',
-                fontWeight: '600',
-                fontSize: '1rem',
-                transition: 'all 0.2s ease',
-                boxShadow: sending ? 'none' : '0 4px 12px rgba(16, 185, 129, 0.3)'
-              }}
-            >
-              {sending ? 'Enviando...' : 'Enviar Email'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   };
 
   // Componente Toast
@@ -11186,9 +10990,9 @@ const DashboardWithFirebase = ({
                 }}
                 template={editingEmailTemplate}
                 users={users}
-                database={database}
                 user={user}
                 showToast={showToast}
+                t={t}
               />
             )}
 
