@@ -218,7 +218,7 @@ export default function EmailTemplateModal({
           </button>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '16px', overflow: 'auto', maxHeight: '46%' }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px', paddingRight: 4 }}>
           <div>
             <label style={{ display: 'block', fontWeight: '600', marginBottom: '8px', color: '#ffffff' }}>
               Nome do Template
@@ -391,9 +391,8 @@ export default function EmailTemplateModal({
               </>
             ) : null}
           </div>
-        </div>
 
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', height: 460, flexShrink: 0 }}>
           <label style={{ display: 'block', fontWeight: '600', marginBottom: '8px', color: '#ffffff' }}>
             Corpo do Email
           </label>
@@ -404,10 +403,10 @@ export default function EmailTemplateModal({
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               border: '1px solid rgba(255,255,255,0.1)',
               borderRadius: '12px',
-              overflow: 'hidden',
-              minHeight: 280
+              overflow: 'hidden'
             }}
           >
             <SimpleEmailHtmlEditor
@@ -419,8 +418,9 @@ export default function EmailTemplateModal({
             />
           </div>
         </div>
+        </div>
 
-        <div style={{ display: 'flex', gap: '12px', marginTop: '24px' }}>
+        <div style={{ display: 'flex', gap: '12px', marginTop: '16px', flexShrink: 0 }}>
           <button
             type="button"
             onClick={onClose}
