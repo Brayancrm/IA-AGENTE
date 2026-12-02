@@ -29,6 +29,7 @@ export default function SendEmailModal({
   const [selectedUsers, setSelectedUsers] = useState([]);
   const [sending, setSending] = useState(false);
   const [sendAll, setSendAll] = useState(false);
+  const [errorText, setErrorText] = useState('');
 
   if (!isOpen || !template) return null;
 
@@ -39,6 +40,7 @@ export default function SendEmailModal({
     }
 
     setSending(true);
+    setErrorText('');
     try {
       const recipients = sendAll ? 'all' : selectedUsers;
       const response = await fetch(`${BACKEND_URL}/api/email/send`, {
@@ -46,9 +48,8 @@ export default function SendEmailModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           templateId: template.id,
-          template,
           recipients,
-          userId: user.uid
+          userId: user?.uid
         })
       });
 
@@ -74,7 +75,9 @@ export default function SendEmailModal({
       onClose();
     } catch (error) {
       console.error('Erro ao enviar email:', error);
-      showToast(`${t('toast.emailSendError')}: ${error.message}`, 'error');
+      const message = error.message || t('toast.unknownError');
+      setErrorText(message);
+      showToast(`${t('toast.emailSendError')}: ${message}`, 'error');
     } finally {
       setSending(false);
     }
@@ -144,8 +147,14 @@ export default function SendEmailModal({
           </p>
         </div>
 
-        <div style={{ marginBottom: '20px' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', color: '#ffffff', cursor: 'pointer' }}>
+          {errorText ? (
+            <p style={{ color: '#fecaca', background: 'rgba(239,68,68,0.15)', border: '1px solid rgba(239,68,68,0.45)', borderRadius: 12, padding: '12px 14px', marginBottom: 16, lineHeight: 1.45 }}>
+              {errorText}
+            </p>
+          ) : null}
+
+          <div style={{ marginBottom: '20px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', color: '#ffffff', cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={sendAll}

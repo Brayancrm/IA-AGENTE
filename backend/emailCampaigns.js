@@ -343,6 +343,15 @@ function encodeRfc2047Subject(subject) {
   return `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`;
 }
 
+/** Nome com acento ou quebra de linha faz o SES rejeitar o remetente. */
+function formatSesSource(fromName, fromEmail) {
+  const email = String(fromEmail || '').trim();
+  const name = String(fromName || '').replace(/[\r\n"]/g, '').trim();
+  if (!email) return '';
+  if (!name || /[^\x20-\x7E]/.test(name)) return email;
+  return `"${name}" <${email}>`;
+}
+
 function foldBase64(b64) {
   return String(b64 || '').replace(/.{1,76}/g, (line) => `${line}\r\n`).trim();
 }
@@ -760,10 +769,21 @@ function injectTracking(html, { openUrl, unsubUrl, clickBase, campaignId, recipi
   return out;
 }
 
+function findRegisteredUser(users, userId) {
+  if (!users || !userId) return null;
+  const direct = users[userId];
+  if (direct && typeof direct === 'object') {
+    return { ...direct, uid: direct.uid || userId };
+  }
+  return (
+    Object.values(users).find((u) => u && (u.uid === userId || u.id === userId)) || null
+  );
+}
+
 async function assertMaster(db, userId) {
   const snap = await db.ref('users/registered').once('value');
   if (!snap.exists()) return false;
-  const entry = Object.values(snap.val()).find((u) => u && u.uid === userId);
+  const entry = findRegisteredUser(snap.val(), userId);
   if (!entry) return false;
   return (
     entry.isMaster === true ||
@@ -1107,6 +1127,86 @@ function startWorker(db, sesClient, campaignId) {
   console.log(`📬 [email-campaign] worker ativo: ${campaignId} (a cada ${SEND_INTERVAL_MS}ms)`);
 }
 
+async function deliverEmail(db, sesClient, opts) {
+  const email = String(opts.to || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Email do destinatário inválido');
+  }
+  if (!sesClient) throw new Error('AWS SES não configurado');
+
+  const subjectIn = String(opts.subject || 'Sem assunto').replace(/[\r\n]+/g, ' ').trim();
+  let html = String(opts.html || '');
+  if (!html.trim()) throw new Error('Template sem HTML');
+
+  let companyName = 'dadosIA';
+  if (opts.masterUid) {
+    try {
+      const companySnap = await db.ref(`users/data/${opts.masterUid}/company_profile`).once('value');
+      if (companySnap.exists() && companySnap.val().companyName) {
+        companyName = companySnap.val().companyName;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  const vars = {
+    clientName: opts.name || email.split('@')[0],
+    clientEmail: email,
+    companyName,
+    unsubscribeUrl: opts.unsubscribeUrl || ''
+  };
+  let subject = replaceVars(subjectIn, vars);
+  html = replaceVars(html, vars);
+  if (opts.tracking) html = injectTracking(html, opts.tracking);
+  else html = normalizeEmailHtml(html);
+
+  const fromEmail = String(process.env.AWS_SES_FROM_EMAIL || 'noreply@dadosia.com.br').trim();
+  const fromName = String(process.env.AWS_SES_FROM_NAME || companyName || '').trim();
+  const source = formatSesSource(fromName, fromEmail);
+  const { html: htmlCid, attachments } = await embedHostedImagesAsCid(html);
+  const configurationSet = process.env.AWS_SES_CONFIGURATION_SET || undefined;
+
+  let result;
+  if (attachments.length > 0) {
+    const raw = buildRawMimeEmail({
+      from: source,
+      to: email,
+      subject,
+      html: htmlCid,
+      attachments,
+      configurationSet
+    });
+    if (raw.length > 9 * 1024 * 1024) {
+      throw new Error('O email ficou grande demais para enviar (máximo cerca de 9MB). Reduza as imagens do template.');
+    }
+    result = await sesClient.send(
+      new SendRawEmailCommand({
+        RawMessage: { Data: raw },
+        Destinations: [email],
+        Source: fromEmail,
+        ...(configurationSet ? { ConfigurationSetName: configurationSet } : {})
+      })
+    );
+  } else {
+    if (Buffer.byteLength(String(html), 'utf8') > 9 * 1024 * 1024) {
+      throw new Error('O HTML do template é grande demais para enviar (máximo cerca de 9MB).');
+    }
+    const commandPayload = {
+      Source: source,
+      Destination: { ToAddresses: [email] },
+      Message: {
+        Subject: { Data: subject, Charset: 'UTF-8' },
+        Body: { Html: { Data: html, Charset: 'UTF-8' } }
+      }
+    };
+    if (configurationSet) commandPayload.ConfigurationSetName = configurationSet;
+    result = await sesClient.send(new SendEmailCommand(commandPayload));
+  }
+
+  return { messageId: result?.MessageId || null };
+}
+
 async function sendOne(db, sesClient, campaignId, camp, recipientId, recipient) {
   const email = recipient.email;
   const recRef = db.ref(`email_campaign_recipients/${campaignId}/${recipientId}`);
@@ -1149,80 +1249,22 @@ async function sendOne(db, sesClient, campaignId, camp, recipientId, recipient) 
   const openUrl = `${base}/api/email/t/o/${openToken}.gif`;
   const unsubUrl = `${base}/api/email/t/u/${unsubToken}`;
 
-  let companyName = 'dadosIA';
   try {
-    const companySnap = await db.ref(`users/data/${camp.masterUid}/company_profile`).once('value');
-    if (companySnap.exists() && companySnap.val().companyName) {
-      companyName = companySnap.val().companyName;
-    }
-  } catch (_) {
-    /* ignore */
-  }
-
-  const vars = {
-    clientName: recipient.name || email.split('@')[0],
-    clientEmail: email,
-    companyName,
-    unsubscribeUrl: unsubUrl
-  };
-
-  let subject = replaceVars(camp.subject, vars);
-  let html = replaceVars(camp.html, vars);
-  html = injectTracking(html, {
-    openUrl,
-    unsubUrl,
-    clickBase: base,
-    campaignId,
-    recipientId
-  });
-
-  const fromEmail = process.env.AWS_SES_FROM_EMAIL || 'noreply@dadosia.com.br';
-  const fromName = process.env.AWS_SES_FROM_NAME || companyName;
-  const source = fromName ? `"${fromName.replace(/"/g, '')}" <${fromEmail}>` : fromEmail;
-
-  try {
-    // CID = imagens dentro do email (Gmail mobile mostra; outras empresas fazem assim)
-    const { html: htmlCid, attachments } = await embedHostedImagesAsCid(html);
-    const configurationSet = process.env.AWS_SES_CONFIGURATION_SET || undefined;
-
-    let result;
-    if (attachments.length > 0) {
-      const raw = buildRawMimeEmail({
-        from: source,
-        to: email,
-        subject,
-        html: htmlCid,
-        attachments,
-        configurationSet
-      });
-      result = await sesClient.send(
-        new SendRawEmailCommand({
-          RawMessage: { Data: raw },
-          Destinations: [email],
-          Source: fromEmail,
-          ...(configurationSet ? { ConfigurationSetName: configurationSet } : {})
-        })
-      );
-    } else {
-      const commandPayload = {
-        Source: source,
-        Destination: { ToAddresses: [email] },
-        Message: {
-          Subject: { Data: subject, Charset: 'UTF-8' },
-          Body: { Html: { Data: html, Charset: 'UTF-8' } }
-        }
-      };
-      if (configurationSet) {
-        commandPayload.ConfigurationSetName = configurationSet;
+    const { messageId } = await deliverEmail(db, sesClient, {
+      to: email,
+      name: recipient.name,
+      subject: camp.subject,
+      html: camp.html,
+      masterUid: camp.masterUid,
+      unsubscribeUrl: unsubUrl,
+      tracking: {
+        openUrl,
+        unsubUrl,
+        clickBase: base,
+        campaignId,
+        recipientId
       }
-      result = await sesClient.send(new SendEmailCommand(commandPayload));
-      const sample = [...String(html).matchAll(/<img[^>]+src=["']([^"']+)["']/gi)]
-        .map((m) => m[1])
-        .slice(0, 5);
-      console.warn('⚠️ [email-cid] nenhuma imagem embutida; srcs=', sample);
-    }
-
-    const messageId = result?.MessageId || null;
+    });
 
     await recRef.update({
       status: 'sent',
@@ -2155,5 +2197,6 @@ function registerEmailCampaignRoutes(app, { db, sesClient }) {
 module.exports = {
   registerEmailCampaignRoutes,
   createAndQueueCampaign,
-  assertMaster
+  assertMaster,
+  deliverEmail
 };

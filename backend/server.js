@@ -8,9 +8,9 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const FormData = require('form-data');
-const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
+const { SESClient } = require('@aws-sdk/client-ses');
 const Stripe = require('stripe');
-const { registerEmailCampaignRoutes } = require('./emailCampaigns');
+const { registerEmailCampaignRoutes, deliverEmail } = require('./emailCampaigns');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 // Inicializar AWS SES
@@ -9540,7 +9540,7 @@ app.get('/', (req, res) => {
   res.json({
     status: 'online',
     service: 'WhatsApp IA Backend',
-    version: '1.0.21-email-send-modal',
+    version: '1.0.22-email-send-ses',
     activeSessions: activeClients.size,
     timestamp: new Date().toISOString()
   });
@@ -10874,7 +10874,11 @@ async function isRegisteredMasterUid(userId) {
   const regSnap = await db.ref('users/registered').once('value');
   if (!regSnap.exists()) return false;
   const users = regSnap.val();
-  const entry = Object.values(users).find((u) => u && u.uid === userId);
+  const direct = users[userId];
+  const entry =
+    direct && typeof direct === 'object'
+      ? direct
+      : Object.values(users).find((u) => u && (u.uid === userId || u.id === userId));
   if (!entry) return false;
   return (
     entry.isMaster === true ||
@@ -12734,7 +12738,7 @@ app.post('/api/email/send', async (req, res) => {
   try {
     const { templateId, template, recipients, userId } = req.body;
 
-    if (!template || !recipients || !userId) {
+    if ((!template && !templateId) || !recipients || !userId) {
       return res.status(400).json({ 
         success: false, 
         error: 'Template, recipients e userId são obrigatórios' 
@@ -12797,15 +12801,18 @@ app.post('/api/email/send', async (req, res) => {
       });
     }
 
-    // Buscar dados da empresa do master para variáveis
-    let companyData = {};
-    try {
-      const companySnapshot = await db.ref(`users/data/${userId}/company_profile`).once('value');
-      if (companySnapshot.exists()) {
-        companyData = companySnapshot.val();
-      }
-    } catch (error) {
-      console.error('Erro ao buscar dados da empresa:', error);
+    let emailTemplate = template || {};
+    if (templateId) {
+      const tSnap = await db.ref(`email_templates/${templateId}`).once('value');
+      if (tSnap.exists()) emailTemplate = { id: templateId, ...tSnap.val() };
+    }
+    const templateHtml = emailTemplate.html || emailTemplate.body?.html || '';
+    const templateSubject = emailTemplate.subject || 'Sem assunto';
+    if (!String(templateHtml).trim()) {
+      return res.status(400).json({
+        success: false,
+        error: 'Template sem HTML. Abra o template, guarde de novo e tente enviar.'
+      });
     }
 
     // Enviar emails
@@ -12815,68 +12822,29 @@ app.post('/api/email/send', async (req, res) => {
 
     for (const recipient of recipientList) {
       try {
-        // Substituir variáveis no assunto e HTML
-        let subject = template.subject || 'Sem assunto';
-        let html = template.html || '';
-
-        // Variáveis disponíveis
-        const variables = {
-          clientName: recipient.name || recipient.email.split('@')[0],
-          clientEmail: recipient.email,
-          companyName: companyData.companyName || 'Nossa Empresa'
-        };
-
-        // Substituir variáveis no assunto
-        Object.keys(variables).forEach(key => {
-          const regex = new RegExp(`{{${key}}}`, 'g');
-          subject = subject.replace(regex, variables[key]);
+        const { messageId } = await deliverEmail(db, sesClient, {
+          to: recipient.email,
+          name: recipient.name,
+          subject: templateSubject,
+          html: templateHtml,
+          masterUid: userId
         });
-
-        // Substituir variáveis no HTML
-        Object.keys(variables).forEach(key => {
-          const regex = new RegExp(`{{${key}}}`, 'g');
-          html = html.replace(regex, variables[key]);
-        });
-
-        // Enviar via AWS SES
-        const fromEmail = process.env.AWS_SES_FROM_EMAIL || 'noreply@ia-agente.com';
-        
-        const command = new SendEmailCommand({
-          Source: fromEmail,
-          Destination: {
-            ToAddresses: [recipient.email]
-          },
-          Message: {
-            Subject: {
-              Data: subject,
-              Charset: 'UTF-8'
-            },
-            Body: {
-              Html: {
-                Data: html,
-                Charset: 'UTF-8'
-              }
-            }
-          }
-        });
-
-        await sesClient.send(command);
         sentCount++;
 
-        // Salvar histórico no Firebase
         const sendRef = db.ref(`email_sends`).push();
         await sendRef.set({
-          templateId: templateId,
-          templateName: template.name,
+          templateId: templateId || emailTemplate.id || null,
+          templateName: emailTemplate.name || null,
           recipientEmail: recipient.email,
           recipientName: recipient.name,
           recipientUid: recipient.uid,
+          messageId: messageId || null,
           status: 'sent',
           sentAt: new Date().toISOString(),
           sentBy: userId
         });
 
-        console.log(`✅ Email enviado para: ${recipient.email}`);
+        console.log(`✅ Email enviado para: ${recipient.email} (${messageId || 'sem id'})`);
       } catch (error) {
         console.error(`❌ Erro ao enviar para ${recipient.email}:`, error);
         failedCount++;
@@ -12888,8 +12856,8 @@ app.post('/api/email/send', async (req, res) => {
         // Salvar histórico de falha
         const sendRef = db.ref(`email_sends`).push();
         await sendRef.set({
-          templateId: templateId,
-          templateName: template.name,
+          templateId: templateId || emailTemplate.id || null,
+          templateName: emailTemplate.name || null,
           recipientEmail: recipient.email,
           recipientName: recipient.name,
           recipientUid: recipient.uid,
