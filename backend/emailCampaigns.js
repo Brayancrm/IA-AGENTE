@@ -427,6 +427,45 @@ function verifyToken(token) {
   }
 }
 
+function normalizeSignature(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const url = String(raw.url || '').trim();
+  if (!/^https:\/\//i.test(url)) return null;
+  const width = Math.min(560, Math.max(60, parseInt(raw.width, 10) || 220));
+  const align = ['left', 'center', 'right'].includes(raw.align) ? raw.align : 'center';
+  const place = raw.place === 'top' ? 'top' : 'bottom';
+  return { url, width, align, place };
+}
+
+function signatureBlock(sig) {
+  const src = String(sig.url).replace(/"/g, '%22');
+  return (
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" data-dadosia-signature="1" style="border-collapse:collapse;">` +
+    `<tr><td align="${sig.align}" style="padding:16px 8px;">` +
+    `<img src="${src}" width="${sig.width}" alt="" style="display:block;width:${sig.width}px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;" />` +
+    `</td></tr></table>`
+  );
+}
+
+/** Coloca a imagem da assinatura depois do HTML já normalizado, com largura e alinhamento escolhidos. */
+function applyEmailSignature(html, signature) {
+  const sig = normalizeSignature(signature);
+  let out = String(html || '').replace(
+    /<table\b[^>]*data-dadosia-signature=["']1["'][^>]*>[\s\S]*?<\/table>/gi,
+    ''
+  );
+  if (!sig) return out;
+  const block = signatureBlock(sig);
+  if (sig.place === 'top') {
+    if (/<body\b[^>]*>/i.test(out)) return out.replace(/<body\b[^>]*>/i, (m) => `${m}${block}`);
+    return `${block}${out}`;
+  }
+  const unsub = /<p style="margin-top:24px;font-size:12px;color:#6b7280;/;
+  if (unsub.test(out)) return out.replace(unsub, `${block}$&`);
+  if (/<\/body>/i.test(out)) return out.replace(/<\/body>/i, `${block}</body>`);
+  return `${out}${block}`;
+}
+
 function replaceVars(text, vars) {
   let out = String(text || '');
   Object.entries(vars || {}).forEach(([k, v]) => {
@@ -1160,6 +1199,7 @@ async function deliverEmail(db, sesClient, opts) {
   html = replaceVars(html, vars);
   if (opts.tracking) html = injectTracking(html, opts.tracking);
   else html = normalizeEmailHtml(html);
+  html = applyEmailSignature(html, opts.signature);
 
   const fromEmail = String(process.env.AWS_SES_FROM_EMAIL || 'noreply@dadosia.com.br').trim();
   const fromName = String(process.env.AWS_SES_FROM_NAME || companyName || '').trim();
@@ -1263,7 +1303,8 @@ async function sendOne(db, sesClient, campaignId, camp, recipientId, recipient) 
         clickBase: base,
         campaignId,
         recipientId
-      }
+      },
+      signature: camp.signature || null
     });
 
     await recRef.update({
@@ -1326,7 +1367,7 @@ async function writeRecipientsInBatches(db, campaignId, filtered, now) {
 async function createAndQueueCampaign(
   db,
   sesClient,
-  { masterUid, name, subject, html, audience, listId }
+  { masterUid, name, subject, html, audience, listId, signature }
 ) {
   if (!(await assertMaster(db, masterUid))) {
     const err = new Error('Apenas o utilizador master pode criar campanhas.');
@@ -1364,6 +1405,7 @@ async function createAndQueueCampaign(
       name: name || subject.slice(0, 80),
       subject,
       html,
+      signature: normalizeSignature(signature),
       audience: `list:${lid}`,
       listId: lid,
       listCursor: { chunk: 0, index: 0 },
@@ -1404,6 +1446,7 @@ async function createAndQueueCampaign(
     name: name || subject.slice(0, 80),
     subject,
     html,
+    signature: normalizeSignature(signature),
     audience: typeof audience === 'string' ? audience : 'custom',
     status: 'queued',
     createdAt: now,
@@ -1863,6 +1906,7 @@ function registerEmailCampaignRoutes(app, { db, sesClient }) {
       let finalHtml = html;
       let finalSubject = subject;
       let finalName = name;
+      let templateSignature = null;
 
       // Preferir HTML do Firebase (evita POST enorme com imagens base64)
       if (templateId) {
@@ -1874,6 +1918,7 @@ function registerEmailCampaignRoutes(app, { db, sesClient }) {
         finalHtml = normalizeEmailHtml(t.html || finalHtml);
         finalSubject = finalSubject || t.subject;
         finalName = finalName || t.name;
+        templateSignature = t.signature || null;
       } else if (finalHtml) {
         finalHtml = normalizeEmailHtml(finalHtml);
       }
@@ -1900,7 +1945,8 @@ function registerEmailCampaignRoutes(app, { db, sesClient }) {
         subject: finalSubject,
         html: finalHtml,
         audience: audience || 'crm',
-        listId: listId || null
+        listId: listId || null,
+        signature: templateSignature
       });
 
       res.json({ success: true, ...result });

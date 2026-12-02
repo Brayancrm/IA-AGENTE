@@ -9540,7 +9540,7 @@ app.get('/', (req, res) => {
   res.json({
     status: 'online',
     service: 'WhatsApp IA Backend',
-    version: '1.0.22-email-send-ses',
+    version: '1.0.23-email-signature',
     activeSessions: activeClients.size,
     timestamp: new Date().toISOString()
   });
@@ -12827,7 +12827,8 @@ app.post('/api/email/send', async (req, res) => {
           name: recipient.name,
           subject: templateSubject,
           html: templateHtml,
-          masterUid: userId
+          masterUid: userId,
+          signature: emailTemplate.signature || null
         });
         sentCount++;
 
